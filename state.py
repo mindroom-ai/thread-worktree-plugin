@@ -30,23 +30,55 @@ class ThreadWorktree:
 # The path and the branch go into the agent's system prompt, so they hold only plain path characters and no prose or
 # markup; the repository's name, which clients show beside the branch, holds the same.
 _PLAIN_PATH = re.compile(r"[A-Za-z0-9._/-]+")
+_ALLOWED_CHARS = "A-Z a-z 0-9 . _ - and /"
 MAX_PATH_LENGTH = 200
 MAX_BRANCH_LENGTH = 100
 
 
-def valid_worktree_path(path: object) -> bool:
-    """Return whether `path` names a directory, inside the workspace or absolute, that the instruction can quote."""
-    if (
-        not isinstance(path, str)
-        or len(path) > MAX_PATH_LENGTH
-        or _PLAIN_PATH.fullmatch(path) is None
-    ):
-        return False
+def has_control_chars(value: str) -> bool:
+    """Return whether `value` contains any non-printable or control character."""
+    return any(not ch.isprintable() for ch in value)
+
+
+def worktree_path_error(
+    path: object,
+    *,
+    subject: str = "Worktree path",
+) -> str | None:
+    """Return why `path` is not a valid worktree path, or None when it is valid."""
+    if not isinstance(path, str):
+        return f"{subject} must be a string."
+    if not path:
+        return f"{subject} must not be empty."
+    if path == "/":
+        return "Cannot tie the filesystem root directory '/' as a worktree."
+    if has_control_chars(path):
+        return (
+            f"{subject} must not contain control characters; "
+            f"only {_ALLOWED_CHARS} are allowed."
+        )
+    if _PLAIN_PATH.fullmatch(path) is None:
+        return (
+            f"{subject} contains invalid characters; "
+            f"only {_ALLOWED_CHARS} are allowed (no spaces or shell metacharacters)."
+        )
+    if len(path) > MAX_PATH_LENGTH:
+        return f"{subject} exceeds the {MAX_PATH_LENGTH}-character limit."
     # An empty, `.` or `..` segment or a path without parts names no one directory; one leading slash makes the path
     # absolute.
-    return all(
-        segment not in {"", ".", ".."} for segment in path.removeprefix("/").split("/")
-    )
+    segments = path.removeprefix("/").split("/")
+    if ".." in segments:
+        return f"{subject} must not contain '..' parent-directory segments."
+    if "." in segments:
+        return f"{subject} must not contain '.' segments."
+    if "" in segments:
+        return f"{subject} must not contain empty path segments (such as '//')."
+    return None
+
+
+def valid_worktree_path(path: object) -> bool:
+    """Return whether `path` names a directory, inside the workspace or absolute, that the instruction can quote."""
+    return worktree_path_error(path) is None
 
 
 def shell_path(path: str) -> str:

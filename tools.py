@@ -21,16 +21,20 @@ from mindroom.plugin_api import (
     tool,
 )
 
-from .directory import file_access, tied_path
+from .directory import (
+    WORKSPACE_ROOT_ERROR,
+    WorktreePathError,
+    file_access,
+    resolve_tied_path,
+)
 from .state import (
     MAX_BRANCH_LENGTH,
-    MAX_PATH_LENGTH,
     ThreadWorktree,
     clear_thread_worktree,
     read_thread_worktree,
     shell_path,
     valid_branch,
-    valid_worktree_path,
+    worktree_path_error,
     write_thread_worktree,
 )
 
@@ -46,14 +50,6 @@ unrestricted file access may tie.
 from the thread's next turn your system prompt reminds you.
 4. Call `thread_worktree(action="leave")` before you remove the worktree."""
 
-_REFUSAL = (
-    "Expected an existing directory inside your workspace, other than the workspace itself, "
-    "given relative to the workspace root, such as `worktrees/<name>` for `$MINDROOM_AGENT_WORKSPACE/worktrees/<name>`,"
-    f" whose path has at most {MAX_PATH_LENGTH} characters, only A-Z a-z 0-9 . _ - and /, and no empty, `.` or `..` segment."
-    " With unrestricted file access also an existing directory outside the workspace, given by its absolute path,"
-    " whose resolved form has the same characters; without it, no part of the path may be a link, and MindRoom must"
-    " be allowed to read the directory."
-)
 _NAME_RULE = f"at most {MAX_BRANCH_LENGTH} characters, only A-Z a-z 0-9 . _ - and /"
 _ALLOWED_PARAMS: dict[str, frozenset[str]] = {
     "use": frozenset({"path", "branch", "repo"}),
@@ -99,7 +95,11 @@ def _validate_action_params(
         )
     provided = {"path": path, "branch": branch, "repo": repo}
     allowed = _ALLOWED_PARAMS[action]
-    unexpected = [name for name, value in provided.items() if value is not None and name not in allowed]
+    unexpected = [
+        name
+        for name, value in provided.items()
+        if value is not None and name not in allowed
+    ]
     if unexpected:
         names = ", ".join(f"'{name}'" for name in unexpected)
         return _error(
@@ -119,11 +119,15 @@ def _resolve_state_access(
     """Resolve the active thread scope and room-state bindings."""
     context = get_tool_runtime_context()
     if context is None:
-        return _error(action, "Thread worktree tool context is unavailable in this runtime path.")
+        return _error(
+            action, "Thread worktree tool context is unavailable in this runtime path."
+        )
     if context.resolved_thread_id is None:
         return _error(action, f"An active thread is required to {action} a worktree.")
     bindings = context.hooks
-    if bindings.room_state_querier is None or (require_putter and bindings.room_state_putter is None):
+    if bindings.room_state_querier is None or (
+        require_putter and bindings.room_state_putter is None
+    ):
         return _error(
             action,
             "Thread worktree room-state access is unavailable in this runtime path.",
@@ -131,11 +135,23 @@ def _resolve_state_access(
     return context, context.room_id, context.resolved_thread_id, bindings
 
 
-async def _tied_path(context: ToolRuntimeContext, path: str) -> str | None:
-    """Return how a tie names the directory `path` for the calling agent, or None when it may not tie it."""
+def _relative_path_error(path: str) -> str | None:
+    """Validate a relative path before touching the filesystem."""
+    if path in {".", "./"}:
+        return WORKSPACE_ROOT_ERROR
+    normalized = path.removeprefix("./").removesuffix("/")
+    if not normalized:
+        return "Worktree path must not contain empty path segments (such as '//')."
+    return worktree_path_error(normalized)
+
+
+async def _tied_path(context: ToolRuntimeContext, path: str) -> str:
+    """Return how a tie names `path` for the calling agent, or raise `WorktreePathError`."""
     access = file_access(context.config, context.agent_name)
     # Off the event loop: finding the workspace and checking the path both ask the filesystem, which can be slow.
-    return await asyncio.to_thread(lambda: tied_path(context.agent_workspace_root(), path, access))
+    return await asyncio.to_thread(
+        lambda: resolve_tied_path(context.agent_workspace_root(), path, access)
+    )
 
 
 class ThreadWorktreeTools(Toolkit):
@@ -171,7 +187,11 @@ class ThreadWorktreeTools(Toolkit):
             repo: Optional repository label (`use` only; spell consistently across threads).
 
         """
-        if (error := _validate_action_params(action, path=path, branch=branch, repo=repo)) is not None:
+        if (
+            error := _validate_action_params(
+                action, path=path, branch=branch, repo=repo
+            )
+        ) is not None:
             return error
         if action == "use":
             if path is None:
@@ -203,15 +223,24 @@ class ThreadWorktreeTools(Toolkit):
         if not valid_branch(repo):
             return _error("use", f"The repository must have {_NAME_RULE}.")
         # A relative path is checked as the state checks it before the filesystem is touched.
-        if not path.startswith("/") and not valid_worktree_path(path.removeprefix("./").removesuffix("/")):
-            return _error("use", _REFUSAL)
-        tied = await _tied_path(context, path)
-        if tied is None:
-            return _error("use", _REFUSAL)
+        if (
+            not path.startswith("/")
+            and (error := _relative_path_error(path)) is not None
+        ):
+            return _error("use", error)
+        try:
+            tied = await _tied_path(context, path)
+        except WorktreePathError as exc:
+            return _error("use", str(exc))
 
-        current = await read_thread_worktree(bindings.room_state_querier, room_id, thread_id)
+        current = await read_thread_worktree(
+            bindings.room_state_querier, room_id, thread_id
+        )
         tie = (tied, branch, repo, context.agent_name)
-        if current is not None and (current.path, current.branch, current.repo, current.set_by) == tie:
+        if (
+            current is not None
+            and (current.path, current.branch, current.repo, current.set_by) == tie
+        ):
             return _payload(
                 "ok",
                 action="use",
@@ -225,7 +254,9 @@ class ThreadWorktreeTools(Toolkit):
 
         # The tie is one agent's; another agent's tie of this thread is replaced, and the answer says whose it was.
         worktree = ThreadWorktree(tied, branch, context.agent_name, _now_iso(), repo)
-        if not await write_thread_worktree(bindings.room_state_putter, room_id, thread_id, worktree):
+        if not await write_thread_worktree(
+            bindings.room_state_putter, room_id, thread_id, worktree
+        ):
             return _error("use", "Failed to write the worktree state event.")
         replaced = (
             {"replaced": {"path": current.path, "set_by": current.set_by}}
@@ -250,14 +281,24 @@ class ThreadWorktreeTools(Toolkit):
             return resolved
         context, room_id, thread_id, bindings = resolved
 
-        current = await read_thread_worktree(bindings.room_state_querier, room_id, thread_id)
+        current = await read_thread_worktree(
+            bindings.room_state_querier, room_id, thread_id
+        )
         if current is None:
             return _payload("ok", action="leave", thread_id=thread_id, changed=False)
-        if not await clear_thread_worktree(bindings.room_state_putter, room_id, thread_id):
+        if not await clear_thread_worktree(
+            bindings.room_state_putter, room_id, thread_id
+        ):
             return _error("leave", "Failed to clear the worktree state event.")
         # Another agent's tie is cleared too, and the answer says whose it was.
-        cleared = {"cleared_set_by": current.set_by} if current.set_by != context.agent_name else {}
-        return _payload("ok", action="leave", thread_id=thread_id, changed=True, **cleared)
+        cleared = (
+            {"cleared_set_by": current.set_by}
+            if current.set_by != context.agent_name
+            else {}
+        )
+        return _payload(
+            "ok", action="leave", thread_id=thread_id, changed=True, **cleared
+        )
 
     async def _get_worktree(self) -> str:
         resolved = _resolve_state_access(action="get", require_putter=False)
@@ -265,11 +306,16 @@ class ThreadWorktreeTools(Toolkit):
             return resolved
         context, room_id, thread_id, bindings = resolved
 
-        current = await read_thread_worktree(bindings.room_state_querier, room_id, thread_id)
+        current = await read_thread_worktree(
+            bindings.room_state_querier, room_id, thread_id
+        )
         if current is None:
             return _payload("ok", action="get", thread_id=thread_id)
         # The tie's own spelling: a path written by hand that only resolves to a directory is not one the hook uses.
-        exists = await _tied_path(context, current.path) == current.path
+        try:
+            exists = await _tied_path(context, current.path) == current.path
+        except WorktreePathError:
+            exists = False
         return _payload(
             "ok",
             action="get",

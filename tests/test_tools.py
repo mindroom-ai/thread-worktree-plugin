@@ -285,16 +285,22 @@ async def test_invalid_action_returns_error(tmp_path: Path, action: str) -> None
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["y" * 256, "/".join(["y" * 100] * 3), "a/" * 101])
 async def test_long_path_is_refused(tmp_path: Path, path: str) -> None:
-    """A path longer than the limit is refused with the rules, before the filesystem is touched."""
-    tools = _load_tools_module().ThreadWorktreeTools()
+    """A path longer than the limit is refused with a length error before the filesystem is touched."""
+    module = _load_tools_module()
+    tools = module.ThreadWorktreeTools()
     room = FakeRoomState()
     root = _workspace(tmp_path)
 
-    with room.context(root):
+    with (
+        room.context(root),
+        patch.object(
+            module, "resolve_tied_path", side_effect=AssertionError("checked")
+        ),
+    ):
         result = json.loads(await tools.thread_worktree("use", path))
 
     assert result["status"] == "error"
-    assert "existing directory inside your workspace" in result["message"]
+    assert "200-character limit" in result["message"]
     assert room.state == {}
     room.putter.assert_not_awaited()
 
@@ -423,7 +429,9 @@ async def test_invalid_names_are_refused_before_the_directory_is_checked(
 
     with (
         room.context(root),
-        patch.object(module, "tied_path", side_effect=AssertionError("checked")),
+        patch.object(
+            module, "resolve_tied_path", side_effect=AssertionError("checked")
+        ),
     ):
         branch = json.loads(await tools.thread_worktree("use", "worktrees/a", "a b"))
         repo = json.loads(
@@ -550,7 +558,7 @@ async def test_symlink_is_followed_only_with_unrestricted_access(
     with room.context(root):
         confined = json.loads(await tools.thread_worktree("use", "alias"))
     assert confined["status"] == "error"
-    assert "no part of the path may be a link" in confined["message"]
+    assert "symbolic link" in confined["message"]
     assert room.state == {}
 
     with room.context(root, file_access="unrestricted"):
@@ -578,7 +586,7 @@ async def test_path_spellings_are_normalized(tmp_path: Path, spelling: str) -> N
 
 @pytest.mark.asyncio
 async def test_refused_directories_write_nothing(tmp_path: Path) -> None:
-    """Missing, file, escaping, outside, link-out and workspace-root paths all error."""
+    """Each invalid or disallowed path returns a specific actionable error and writes nothing."""
     tools = _load_tools_module().ThreadWorktreeTools()
     room = FakeRoomState()
     root = _workspace(tmp_path)
@@ -589,26 +597,30 @@ async def test_refused_directories_write_nothing(tmp_path: Path) -> None:
     (root / "worktrees" / "inner-link").symlink_to(outside)
 
     candidates = [
-        "worktrees/missing",
-        "file.txt",
-        "../x",
-        "../outside",
-        str(outside),
-        "link",
-        "link/",
-        "worktrees/inner-link",
-        ".",
-        str(root),
-        "a\0b",
+        ("worktrees/missing", "does not exist in your workspace"),
+        ("file.txt", "not a directory"),
+        ("../x", "'..' parent-directory segments"),
+        ("../outside", "'..' parent-directory segments"),
+        ("worktrees/./a", "'.' segments"),
+        ("worktrees//a", "empty path segments"),
+        (".//", "empty path segments"),
+        (str(outside), "outside your workspace"),
+        (str(outside / "missing"), "outside your workspace"),
+        ("link", "symbolic link"),
+        ("link/", "symbolic link"),
+        ("worktrees/inner-link", "symbolic link"),
+        (".", "workspace root itself"),
+        ("./", "workspace root itself"),
+        (str(root), "workspace root itself"),
+        ("a\0b", "control characters"),
     ]
     with room.context(root):
-        for candidate in candidates:
+        for candidate, expected in candidates:
             result = json.loads(await tools.thread_worktree("use", candidate))
             assert result["status"] == "error", candidate
             assert result["tool"] == "thread_worktree"
             assert result["action"] == "use"
-            assert "existing directory inside your workspace" in result["message"]
-            assert "relative to the workspace root" in result["message"]
+            assert expected in result["message"], (candidate, result["message"])
 
     assert room.state == {}
     room.putter.assert_not_awaited()
@@ -631,7 +643,8 @@ async def test_directory_with_a_forbidden_character_is_refused(
         )
 
     assert result["status"] == "error"
-    assert "existing directory inside your workspace" in result["message"]
+    expected_kind = "control characters" if character == "\n" else "invalid characters"
+    assert expected_kind in result["message"]
     assert "A-Z a-z 0-9" in result["message"]
     assert room.state == {}
     room.putter.assert_not_awaited()
@@ -888,5 +901,37 @@ async def test_invalid_branch_is_refused(tmp_path: Path, branch: str) -> None:
     assert result["status"] == "error"
     assert "A-Z a-z 0-9" in result["message"]
     assert "100" in result["message"]
+    assert room.state == {}
+    room.putter.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unrestricted_use_returns_specific_errors(tmp_path: Path) -> None:
+    """Unrestricted agents receive specific errors for missing paths, files, roots, loops, and bad targets."""
+    tools = _load_tools_module().ThreadWorktreeTools()
+    room = FakeRoomState()
+    root = _workspace(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("x")
+    (root / "loop").symlink_to(root / "loop")
+    spaced = tmp_path / "with space"
+    spaced.mkdir()
+    (root / "spaced-link").symlink_to(spaced)
+
+    candidates = [
+        (str(outside / "missing"), "does not exist"),
+        (str(outside / "file"), "not a directory"),
+        (str(root), "workspace root itself"),
+        ("/", "filesystem root"),
+        ("loop", "symbolic link loop"),
+        ("spaced-link", "Resolved worktree path contains invalid characters"),
+    ]
+    with room.context(root, file_access="unrestricted"):
+        for candidate, expected in candidates:
+            result = json.loads(await tools.thread_worktree("use", candidate))
+            assert result["status"] == "error", candidate
+            assert expected in result["message"], (candidate, result["message"])
+
     assert room.state == {}
     room.putter.assert_not_awaited()

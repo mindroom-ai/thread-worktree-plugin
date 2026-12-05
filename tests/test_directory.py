@@ -236,3 +236,132 @@ def test_no_tie_for_what_is_not_a_plain_directory(tmp_path: Path) -> None:
             "a\x00b",
         ):
             assert directory.tied_path(root, path, access) is None, path
+
+
+def test_confined_outside_paths_do_not_probe_filesystem_or_leak_existence(
+    tmp_path: Path,
+) -> None:
+    """Outside paths fail lexically with the exact same error whether they exist, are files, or are missing."""
+    root, outside = _tree(tmp_path)
+    (outside / "file").write_text("x")
+    (tmp_path / "a b").mkdir()
+    (tmp_path / "plain").mkdir()
+
+    candidates = [
+        str(outside),
+        str(outside / "missing"),
+        str(outside / "file"),
+        str(tmp_path / "a b"),
+        "/",
+        f"{tmp_path}/plain/../workspace/worktrees/a",
+        f"{tmp_path}/missing/../workspace/worktrees/a",
+    ]
+    messages: set[str] = set()
+    with patch.object(
+        directory, "open_directory_within_root", side_effect=AssertionError("walked")
+    ):
+        for path in candidates:
+            with pytest.raises(directory.WorktreePathError) as exc_info:
+                directory.resolve_tied_path(root, path, "workspace")
+            messages.add(str(exc_info.value))
+
+    assert len(messages) == 1
+    assert "outside your workspace" in next(iter(messages))
+
+
+def test_confined_symlinks_return_same_error_without_disclosing_targets(
+    tmp_path: Path,
+) -> None:
+    """Every symlink encountered by a confined agent fails with the same symlink error regardless of target."""
+    root, outside = _tree(tmp_path)
+    (root / "file.txt").write_text("x")
+    (root / "inside-link").symlink_to(root / "worktrees" / "a")
+    (root / "outside-dir-link").symlink_to(outside)
+    (root / "outside-missing-link").symlink_to(outside / "nope")
+    (root / "file-link").symlink_to(root / "file.txt")
+    (root / "dir-link").symlink_to(root / "worktrees")
+    (root / "loop").symlink_to(root / "loop")
+    root_link = tmp_path / "root-link"
+    root_link.symlink_to(root)
+
+    cases = [
+        (root, "inside-link"),
+        (root, "outside-dir-link"),
+        (root, "outside-missing-link"),
+        (root, "file-link"),
+        (root, "dir-link/a"),
+        (root, "loop"),
+        (root_link, "worktrees/a"),
+    ]
+    messages: set[str] = set()
+    for base, path in cases:
+        with pytest.raises(directory.WorktreePathError) as exc_info:
+            directory.resolve_tied_path(base, path, "workspace")
+        messages.add(str(exc_info.value))
+
+    assert len(messages) == 1
+    assert "symbolic link" in next(iter(messages))
+
+
+def test_resolve_tied_path_distinguishes_filesystem_failures(tmp_path: Path) -> None:
+    """Missing dirs, files, workspace root, filesystem root, symlink loops, and resolved syntax errors are distinct."""
+    root, outside = _tree(tmp_path)
+    (root / "file.txt").write_text("x")
+    (outside / "file").write_text("x")
+    (root / "loop").symlink_to(root / "loop")
+    (root / "broken").symlink_to(outside / "nope")
+    (root / "to-root").symlink_to(root)
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    (root / "to-spaced").symlink_to(spaced)
+
+    cases = [
+        ("workspace", "worktrees/missing", "does not exist in your workspace"),
+        ("workspace", "file.txt", "not a directory"),
+        ("workspace", "file.txt/sub", "not a directory"),
+        ("workspace", ".", "workspace root itself"),
+        ("workspace", str(root), "workspace root itself"),
+        ("workspace", f"{root}/worktrees/../worktrees/a", "'..' parent-directory"),
+        ("workspace", f"{root}/a b", "invalid characters"),
+        ("workspace", f"{root}/a\nb", "control characters"),
+        ("unrestricted", str(outside / "missing"), "does not exist"),
+        ("unrestricted", "broken", "does not exist"),
+        ("unrestricted", str(outside / "file"), "not a directory"),
+        ("unrestricted", "file.txt/sub", "not a directory"),
+        ("unrestricted", ".", "workspace root itself"),
+        ("unrestricted", str(root), "workspace root itself"),
+        ("unrestricted", "to-root", "workspace root itself"),
+        ("unrestricted", "/", "filesystem root"),
+        ("unrestricted", "loop", "symbolic link loop"),
+        ("unrestricted", str(spaced), "invalid characters"),
+        (
+            "unrestricted",
+            "to-spaced",
+            "Resolved worktree path contains invalid characters",
+        ),
+        ("unrestricted", "/tmp/a\x00b", "control characters"),
+    ]
+    for access, path, expected in cases:
+        with pytest.raises(directory.WorktreePathError) as exc_info:
+            directory.resolve_tied_path(root, path, access)
+        assert expected in str(exc_info.value), (access, path, str(exc_info.value))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may open any directory")
+def test_resolve_tied_path_reports_permission_denied(tmp_path: Path) -> None:
+    """Unreadable directories report permission denied for confined and blocked unrestricted paths."""
+    root, _ = _tree(tmp_path)
+    closed = root / "worktrees" / "closed"
+    closed.mkdir(mode=0o311)
+    noexec = root / "noexec"
+    noexec.mkdir(mode=0o755)
+    (noexec / "sub").mkdir()
+    noexec.chmod(0o000)
+    try:
+        with pytest.raises(directory.WorktreePathError, match="permission denied"):
+            directory.resolve_tied_path(root, "worktrees/closed", "workspace")
+        with pytest.raises(directory.WorktreePathError, match="permission denied"):
+            directory.resolve_tied_path(root, "noexec/sub", "unrestricted")
+    finally:
+        closed.chmod(0o755)
+        noexec.chmod(0o755)
