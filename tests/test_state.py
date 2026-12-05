@@ -236,3 +236,37 @@ async def test_invalid_stored_repo_reads_empty(repo: object) -> None:
     )
     assert result is not None
     assert (result.path, result.repo) == ("w/a", "")
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("worktrees/a", None),
+        ("/srv/repo-worktrees/fix", None),
+        (3, "must be a string"),
+        ("", "must not be empty"),
+        ("/", "filesystem root"),
+        ("worktrees/a\nb", "control characters"),
+        ("a\x00b", "control characters"),
+        ("worktrees/a\tb", "control characters"),
+        ("worktrees/a b", "invalid characters"),
+        ("worktrees/$HOME", "invalid characters"),
+        ("worktrees/caf\u00e9", "invalid characters"),
+        ("w/" + "a" * 199, "200-character limit"),
+        ("../a", "'..' parent-directory segments"),
+        ("a/../b", "'..' parent-directory segments"),
+        (".", "'.' segments"),
+        ("a/./b", "'.' segments"),
+        ("a//b", "empty path segments"),
+        ("//a", "empty path segments"),
+        ("/a/", "empty path segments"),
+    ],
+)
+def test_worktree_path_error_reasons(path: object, expected: str | None) -> None:
+    """Each syntax failure produces a distinct actionable error message."""
+    error = state.worktree_path_error(path)
+    if expected is None:
+        assert error is None
+    else:
+        assert error is not None
+        assert expected in error

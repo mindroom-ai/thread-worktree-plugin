@@ -21,16 +21,15 @@ from mindroom.plugin_api import (
     tool,
 )
 
-from .directory import file_access, tied_path
+from .directory import WORKSPACE_ROOT_ERROR, WorktreePathError, file_access, resolve_tied_path
 from .state import (
     MAX_BRANCH_LENGTH,
-    MAX_PATH_LENGTH,
     ThreadWorktree,
     clear_thread_worktree,
     read_thread_worktree,
     shell_path,
     valid_branch,
-    valid_worktree_path,
+    worktree_path_error,
     write_thread_worktree,
 )
 
@@ -46,14 +45,6 @@ unrestricted file access may tie.
 from the thread's next turn your system prompt reminds you.
 4. Call `thread_worktree(action="leave")` before you remove the worktree."""
 
-_REFUSAL = (
-    "Expected an existing directory inside your workspace, other than the workspace itself, "
-    "given relative to the workspace root, such as `worktrees/<name>` for `$MINDROOM_AGENT_WORKSPACE/worktrees/<name>`,"
-    f" whose path has at most {MAX_PATH_LENGTH} characters, only A-Z a-z 0-9 . _ - and /, and no empty, `.` or `..` segment."
-    " With unrestricted file access also an existing directory outside the workspace, given by its absolute path,"
-    " whose resolved form has the same characters; without it, no part of the path may be a link, and MindRoom must"
-    " be allowed to read the directory."
-)
 _NAME_RULE = f"at most {MAX_BRANCH_LENGTH} characters, only A-Z a-z 0-9 . _ - and /"
 _ALLOWED_PARAMS: dict[str, frozenset[str]] = {
     "use": frozenset({"path", "branch", "repo"}),
@@ -131,11 +122,21 @@ def _resolve_state_access(
     return context, context.room_id, context.resolved_thread_id, bindings
 
 
-async def _tied_path(context: ToolRuntimeContext, path: str) -> str | None:
-    """Return how a tie names the directory `path` for the calling agent, or None when it may not tie it."""
+def _relative_path_error(path: str) -> str | None:
+    """Validate a relative path before touching the filesystem."""
+    if path in {".", "./"}:
+        return WORKSPACE_ROOT_ERROR
+    normalized = path.removeprefix("./").removesuffix("/")
+    if not normalized:
+        return "Worktree path must not contain empty path segments (such as '//')."
+    return worktree_path_error(normalized)
+
+
+async def _tied_path(context: ToolRuntimeContext, path: str) -> str:
+    """Return how a tie names `path` for the calling agent, or raise `WorktreePathError`."""
     access = file_access(context.config, context.agent_name)
     # Off the event loop: finding the workspace and checking the path both ask the filesystem, which can be slow.
-    return await asyncio.to_thread(lambda: tied_path(context.agent_workspace_root(), path, access))
+    return await asyncio.to_thread(lambda: resolve_tied_path(context.agent_workspace_root(), path, access))
 
 
 class ThreadWorktreeTools(Toolkit):
@@ -203,11 +204,12 @@ class ThreadWorktreeTools(Toolkit):
         if not valid_branch(repo):
             return _error("use", f"The repository must have {_NAME_RULE}.")
         # A relative path is checked as the state checks it before the filesystem is touched.
-        if not path.startswith("/") and not valid_worktree_path(path.removeprefix("./").removesuffix("/")):
-            return _error("use", _REFUSAL)
-        tied = await _tied_path(context, path)
-        if tied is None:
-            return _error("use", _REFUSAL)
+        if not path.startswith("/") and (error := _relative_path_error(path)) is not None:
+            return _error("use", error)
+        try:
+            tied = await _tied_path(context, path)
+        except WorktreePathError as exc:
+            return _error("use", str(exc))
 
         current = await read_thread_worktree(bindings.room_state_querier, room_id, thread_id)
         tie = (tied, branch, repo, context.agent_name)
@@ -269,7 +271,10 @@ class ThreadWorktreeTools(Toolkit):
         if current is None:
             return _payload("ok", action="get", thread_id=thread_id)
         # The tie's own spelling: a path written by hand that only resolves to a directory is not one the hook uses.
-        exists = await _tied_path(context, current.path) == current.path
+        try:
+            exists = await _tied_path(context, current.path) == current.path
+        except WorktreePathError:
+            exists = False
         return _payload(
             "ok",
             action="get",
