@@ -4,31 +4,25 @@
 from __future__ import annotations
 
 import errno
-import os
 import stat
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from mindroom.plugin_api import open_directory_within_root
 
-from .state import has_control_chars, worktree_path_error
+from .state import worktree_path_error
 
 UNRESTRICTED = "unrestricted"
-_WALK_ONLY = getattr(os, "O_PATH", 0)
 
 WORKSPACE_ROOT_ERROR = (
     "Cannot tie the workspace root itself as a worktree; "
     "specify a subdirectory such as 'worktrees/<name>'."
 )
-_SYMLINK_ERROR = (
-    "Worktree path must not traverse or point to a symbolic link when file "
-    "access is restricted to the workspace."
+_CONFINED_NOT_DIR_OR_SYMLINK_ERROR = (
+    "Worktree path must be a directory and must not traverse or point to a "
+    "symbolic link when file access is restricted to the workspace."
 )
 _NOT_A_DIRECTORY_ERROR = "Worktree path is not a directory."
-_NOT_ACCESSIBLE_DIRECTORY_ERROR = (
-    "Worktree path is not an accessible directory (symlinks are not allowed "
-    "when file access is restricted to the workspace)."
-)
 
 
 class WorktreePathError(ValueError):
@@ -68,40 +62,6 @@ def _inside(root: Path, path: str) -> str:
     return relative
 
 
-def _diagnose_not_a_dir(root: Path, relative: str) -> str:
-    """Distinguish a symlink from a non-directory entry along `root`/`relative` without following any link."""
-    walk_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _WALK_ONLY
-    fd: int | None = None
-    try:
-        root_mode = os.lstat(root).st_mode
-        if stat.S_ISLNK(root_mode):
-            return _SYMLINK_ERROR
-        if not stat.S_ISDIR(root_mode):
-            return _NOT_A_DIRECTORY_ERROR
-        fd = os.open(root, walk_flags)
-        parts = PurePosixPath(relative).parts
-        for index, part in enumerate(parts, start=1):
-            mode = os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode
-            if stat.S_ISLNK(mode):
-                return _SYMLINK_ERROR
-            if not stat.S_ISDIR(mode):
-                return _NOT_A_DIRECTORY_ERROR
-            if index < len(parts):
-                child = os.open(part, walk_flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
-    except OSError as exc:
-        return (
-            _SYMLINK_ERROR
-            if exc.errno == errno.ELOOP
-            else _NOT_ACCESSIBLE_DIRECTORY_ERROR
-        )
-    finally:
-        if fd is not None:
-            os.close(fd)
-    return _NOT_ACCESSIBLE_DIRECTORY_ERROR
-
-
 def _os_error_message(exc: OSError, *, symlink_message: str) -> str:
     if exc.errno == errno.ELOOP:
         return symlink_message
@@ -124,9 +84,10 @@ def resolve_tied_path(root: Path, path: str, access: str) -> str:
     """
     if not path:
         raise WorktreePathError("Worktree path must not be empty.")
-    if has_control_chars(path):
+    if "\x00" in path:
         raise WorktreePathError(
-            worktree_path_error(path) or "Worktree path contains control characters."
+            worktree_path_error("\x00")
+            or "Worktree path must not contain control characters."
         )
     if access != UNRESTRICTED:
         relative = _inside(root, path)
@@ -142,10 +103,12 @@ def resolve_tied_path(root: Path, path: str, access: str) -> str:
                 "Worktree directory is not readable by MindRoom (permission denied)."
             ) from exc
         except NotADirectoryError as exc:
-            raise WorktreePathError(_diagnose_not_a_dir(root, relative)) from exc
+            raise WorktreePathError(_CONFINED_NOT_DIR_OR_SYMLINK_ERROR) from exc
         except OSError as exc:
             raise WorktreePathError(
-                _os_error_message(exc, symlink_message=_SYMLINK_ERROR)
+                _os_error_message(
+                    exc, symlink_message=_CONFINED_NOT_DIR_OR_SYMLINK_ERROR
+                )
             ) from exc
         except ValueError as exc:
             raise WorktreePathError("Worktree directory could not be opened.") from exc

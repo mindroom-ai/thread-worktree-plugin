@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -35,11 +36,6 @@ MAX_PATH_LENGTH = 200
 MAX_BRANCH_LENGTH = 100
 
 
-def has_control_chars(value: str) -> bool:
-    """Return whether `value` contains any non-printable or control character."""
-    return any(not ch.isprintable() for ch in value)
-
-
 def worktree_path_error(
     path: object,
     *,
@@ -52,7 +48,7 @@ def worktree_path_error(
         return f"{subject} must not be empty."
     if path == "/":
         return "Cannot tie the filesystem root directory '/' as a worktree."
-    if has_control_chars(path):
+    if any(unicodedata.category(ch) == "Cc" for ch in path):
         return (
             f"{subject} must not contain control characters; "
             f"only {_ALLOWED_CHARS} are allowed."

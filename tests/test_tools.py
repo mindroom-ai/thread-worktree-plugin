@@ -598,7 +598,7 @@ async def test_refused_directories_write_nothing(tmp_path: Path) -> None:
 
     candidates = [
         ("worktrees/missing", "does not exist in your workspace"),
-        ("file.txt", "not a directory"),
+        ("file.txt", "must be a directory"),
         ("../x", "'..' parent-directory segments"),
         ("../outside", "'..' parent-directory segments"),
         ("worktrees/./a", "'.' segments"),

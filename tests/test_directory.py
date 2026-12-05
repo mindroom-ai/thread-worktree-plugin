@@ -317,8 +317,8 @@ def test_resolve_tied_path_distinguishes_filesystem_failures(tmp_path: Path) -> 
 
     cases = [
         ("workspace", "worktrees/missing", "does not exist in your workspace"),
-        ("workspace", "file.txt", "not a directory"),
-        ("workspace", "file.txt/sub", "not a directory"),
+        ("workspace", "file.txt", "must be a directory"),
+        ("workspace", "file.txt/sub", "must be a directory"),
         ("workspace", ".", "workspace root itself"),
         ("workspace", str(root), "workspace root itself"),
         ("workspace", f"{root}/worktrees/../worktrees/a", "'..' parent-directory"),
@@ -365,3 +365,18 @@ def test_resolve_tied_path_reports_permission_denied(tmp_path: Path) -> None:
     finally:
         closed.chmod(0o755)
         noexec.chmod(0o755)
+
+
+def test_workspace_root_with_non_breaking_space_allows_absolute_worktree_path(
+    tmp_path: Path,
+) -> None:
+    """An absolute path beneath a workspace root containing \u00a0 ties cleanly in both access modes."""
+    root = tmp_path / "My\u00a0Workspace"
+    (root / "worktrees" / "a").mkdir(parents=True)
+
+    for access in ("workspace", "unrestricted"):
+        assert (
+            directory.resolve_tied_path(root, str(root / "worktrees" / "a"), access)
+            == "worktrees/a"
+        )
+        assert directory.resolve_tied_path(root, "worktrees/a", access) == "worktrees/a"
