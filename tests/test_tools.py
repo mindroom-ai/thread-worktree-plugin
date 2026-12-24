@@ -161,7 +161,7 @@ def test_instructions_make_the_worktree_in_the_workspace() -> None:
     )
     assert "only an agent with unrestricted file access" in instructions
     assert 'cd "$MINDROOM_AGENT_WORKSPACE/worktrees/<name>" &&' in instructions
-    assert "system prompt" in instructions
+    assert "a note reminds you" in instructions
     assert '`thread_worktree(action="leave")` before' in instructions
 
 
@@ -327,7 +327,7 @@ async def test_use_worktree_writes_and_is_idempotent(tmp_path: Path) -> None:
     assert first["path"] == "worktrees/a"
     assert first["branch"] == "feature-a"
     assert first["changed"] is True
-    assert "system prompt" in first["note"]
+    assert "a note reminds you" in first["note"]
     assert "next turn" in first["note"]
     assert 'cd "$MINDROOM_AGENT_WORKSPACE/worktrees/a" &&' in first["note"]
     assert "`worktrees/a/`" in first["note"]
@@ -851,7 +851,7 @@ def _turn(room: FakeRoomState, agent_name: str) -> SystemEnrichContext:
 
 @pytest.mark.asyncio
 async def test_tie_written_by_the_tool_is_what_the_hook_reads(tmp_path: Path) -> None:
-    """A tie the tool writes reaches the tying agent's next system prompt, not another agent's, until it is left."""
+    """A tie the tool writes reaches the tying agent's next turn, not another agent's, until it is left."""
     tools = _load_tools_module().ThreadWorktreeTools()
     hooks = _load_hooks_module()
     room = FakeRoomState()
@@ -864,7 +864,7 @@ async def test_tie_written_by_the_tool_is_what_the_hook_reads(tmp_path: Path) ->
     not_told = await hooks.add_thread_worktree_instruction(other)
 
     assert told is not None
-    assert (told.key, told.cache_policy) == ("thread_worktree", "stable")
+    assert (told.key, told.cache_policy) == ("thread_worktree", "volatile")
     assert "`worktrees/a` (branch `feat`)" in told.text
     assert not_told is None
 

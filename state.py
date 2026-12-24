@@ -28,7 +28,7 @@ class ThreadWorktree:
     repo: str = ""
 
 
-# The path and the branch go into the agent's system prompt, so they hold only plain path characters and no prose or
+# The path and the branch go into the agent's instructions, so they hold only plain path characters and no prose or
 # markup; the repository's name, which clients show beside the branch, holds the same.
 _PLAIN_PATH = re.compile(r"[A-Za-z0-9._/-]+")
 _ALLOWED_CHARS = "A-Z a-z 0-9 . _ - and /"

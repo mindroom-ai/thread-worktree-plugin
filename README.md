@@ -13,12 +13,12 @@
 
 A [MindRoom](https://github.com/mindroom-ai/mindroom) tool and hook plugin that binds each Matrix thread to its own git worktree so parallel threads can work on separate branches without colliding.
 
-Once an agent ties a thread with `thread_worktree(action="use", ...)`, every subsequent turn injects a stable reminder into that agent's system prompt:
+Once an agent ties a thread with `thread_worktree(action="use", ...)`, every subsequent turn adds a reminder for that agent:
 
 > This thread works in the git worktree `worktrees/<name>` (branch `<branch>`), a directory inside your workspace. Start every shell command for this thread's work with `cd "$MINDROOM_AGENT_WORKSPACE/worktrees/<name>" &&`. For file tools, name files with the prefix `worktrees/<name>/`. If the directory is missing, tell the user and call `thread_worktree(action="leave")`.
 
 - **Per-thread isolation:** records the thread's worktree directory, optional branch, and optional repository name in Matrix room state.
-- **Always in context:** injects the reminder with `cache_policy="stable"` and `minimal_required=True`, so it stays active even in [minimal mode](https://docs.mindroom.chat/tools/agent-cli/).
+- **Always in context:** adds the reminder with `cache_policy="volatile"` and `minimal_required=True`, so tying or leaving a worktree does not change the start of the conversation that providers cache, and the reminder stays active even in [minimal mode](https://docs.mindroom.chat/tools/agent-cli/).
 - **Branch chips in MindRoom Chat:** MindRoom Chat's bundled [`pull-request-client-plugin`](https://github.com/mindroom-ai/pull-request-client-plugin) shows the active branch chip on thread cards (prefixed with the repository name in rooms spanning multiple repos).
 - **Agent-guided workflow:** the plugin never runs `git` or changes tool working directories—toolkit instructions prompt the agent to create and remove worktrees in its own shell and call `thread_worktree(action="use", ...)` / `thread_worktree(action="leave")`, keeping every `cd` explicit in approvals.
 
@@ -62,7 +62,7 @@ Tool: `thread_worktree(action, path=None, branch=None, repo=None)`
 
 | Hook | Event | Purpose |
 |------|-------|---------|
-| `thread-worktree-instruction` | `system:enrich` | Add the worktree reminder (`minimal_required`, `stable` cache policy) to the tying agent's system prompt on each thread turn. |
+| `thread-worktree-instruction` | `system:enrich` | Add the worktree reminder (`minimal_required`, `volatile` cache policy) for the tying agent on each thread turn. |
 
 <details>
 <summary><b>How it works</b></summary>

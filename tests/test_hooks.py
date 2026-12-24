@@ -93,7 +93,7 @@ async def _run(
 
 
 def test_hook_metadata() -> None:
-    """The hook enriches the system prompt under its name with a 3 second timeout, and is the only one."""
+    """The hook adds the reminder under its name with a 3 second timeout, and is the only one."""
     module = _load_hooks_module()
     metadata = get_hook_metadata(module.add_thread_worktree_instruction)
     assert module.__all__ == ["add_thread_worktree_instruction"]
@@ -118,7 +118,7 @@ async def test_tied_thread_gets_the_instruction() -> None:
         EnrichmentItem(
             key="thread_worktree",
             text=INSTRUCTION,
-            cache_policy="stable",
+            cache_policy="volatile",
             minimal_required=True,
         )
     ]

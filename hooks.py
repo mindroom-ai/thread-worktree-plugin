@@ -70,7 +70,7 @@ async def add_thread_worktree_instruction(
         return EnrichmentItem(
             key="thread_worktree",
             text=_worktree_instruction(worktree),
-            cache_policy="stable",
+            cache_policy="volatile",
             minimal_required=True,
         )
     return None
