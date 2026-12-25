@@ -42,7 +42,7 @@ the path is relative to your workspace, or absolute for a worktree outside it, w
 unrestricted file access may tie.
 3. Start every shell command for this work with `cd` into the worktree, such as \
 `cd "$MINDROOM_AGENT_WORKSPACE/worktrees/<name>" &&`, and give file tools paths inside it; \
-from the thread's next turn your system prompt reminds you.
+from the thread's next turn a note reminds you.
 4. Call `thread_worktree(action="leave")` before you remove the worktree."""
 
 _NAME_RULE = f"at most {MAX_BRANCH_LENGTH} characters, only A-Z a-z 0-9 . _ - and /"
@@ -56,7 +56,7 @@ _ALLOWED_PARAMS: dict[str, frozenset[str]] = {
 def _note(path: str) -> str:
     return (
         f'Start shell commands for this work with `cd "{shell_path(path)}" &&`, and give file tools paths '
-        f"with the prefix `{path}/`; from the thread's next turn your system prompt reminds you."
+        f"with the prefix `{path}/`; from the thread's next turn a note reminds you."
     )
 
 
