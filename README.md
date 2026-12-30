@@ -28,7 +28,8 @@ Once an agent ties a thread with `thread_worktree(action="use", ...)`, every sub
 mindroom plugins install thread-worktree-plugin
 ```
 
-Enable the plugin and attach both `thread_worktree` and `shell` to each coding agent in `config.yaml`:
+Merge this fragment into an existing `config.yaml` with a configured `default` model.
+For an existing coding agent, keep its settings and make sure its `tools` list includes both `thread_worktree` and `shell` instead of adding `coder`.
 
 ```yaml
 plugins:
@@ -36,6 +37,7 @@ plugins:
 
 agents:
   coder:
+    display_name: Coder
     tools:
       - thread_worktree
       - shell
